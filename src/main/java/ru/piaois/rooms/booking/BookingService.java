@@ -70,6 +70,8 @@ public class BookingService {
         requireUser(user); return bookings.values().stream().filter(b -> b.ownerId()==user.id()).toList();
     }
     public boolean hasRoom(long id) { return rooms.stream().anyMatch(r -> r.id()==id); }
+    public int roomCapacity(long id) { return rooms.stream().filter(r -> r.id()==id).findFirst()
+            .orElseThrow(() -> new IllegalArgumentException("Неизвестная аудитория в сценарии")).capacity(); }
     private boolean conflicts(long room,Instant start,Instant end) {
         return bookings.values().stream().anyMatch(b -> b.roomId()==room && b.status()==Status.ACTIVE && start.isBefore(b.end()) && end.isAfter(b.start()));
     }

@@ -9,7 +9,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /** Читает конечную учебную серию одной аудитории из CSV, без генерации значений. */
-public final class CsvMeasurementSource {
+public final class CsvMeasurementSource implements MeasurementSource {
     private final List<SourceMeasurement> records;
 
     public CsvMeasurementSource(Reader reader) throws IOException {

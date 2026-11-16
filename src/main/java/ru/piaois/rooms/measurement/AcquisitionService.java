@@ -9,7 +9,7 @@ import org.springframework.core.io.Resource;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
-import java.io.InputStreamReader;
+import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -24,7 +24,7 @@ public class AcquisitionService {
     private static final Logger LOG = LoggerFactory.getLogger(AcquisitionService.class);
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(
             Thread.ofPlatform().daemon().name("measurement-sampler").factory());
-    private final CsvMeasurementSource source;
+    private final MeasurementSource source;
     private final String sourceName;
     private AcquisitionSettings settings = AcquisitionSettings.defaults();
     private Quantizer quantizer;
@@ -48,26 +48,33 @@ public class AcquisitionService {
         Measurement last = buffer.snapshot().isEmpty() ? null : buffer.snapshot().getLast();
         Presence state = !running || receivedAt==null || nanoTime.getAsLong()-lastReceivedNanos > TimeUnit.SECONDS.toNanos(5)
             ? Presence.NO_DATA : freshCount<3 ? Presence.WARMING_UP : last.filteredValue()<=5 ? Presence.ABSENT : Presence.PRESENT;
-        return new Current(generated==0 ? source.read(0).measuredAt() : source.read(generated-1).measuredAt(),
-            source.read(0).roomId(), last==null?null:last.measuredAt(),receivedAt,last==null?null:last.filteredValue(),state,freshCount);
+        return new Current(generated==0 ? source.metadata(0).measuredAt() : source.metadata(generated-1).measuredAt(),
+            source.metadata(0).roomId(), last==null?null:last.measuredAt(),receivedAt,last==null?null:last.filteredValue(),state,freshCount);
     }
 
     @Autowired
     public AcquisitionService(@Value("${measurements.source}") Resource resource, ru.piaois.rooms.booking.BookingService bookings) throws IOException {
-        this(new CsvMeasurementSource(new InputStreamReader(resource.getInputStream(), StandardCharsets.UTF_8)), resource.getFilename());
-        this.bookings=bookings;
-        if (!bookings.hasRoom(source.read(0).roomId())) throw new IllegalArgumentException("Неизвестная аудитория в CSV");
+        this(loadSource(resource, bookings), resource.getFilename(), System::nanoTime, java.time.Clock.systemUTC(), bookings);
     }
 
-    public AcquisitionService(CsvMeasurementSource source, String sourceName) {
+    private static MeasurementSource loadSource(Resource resource, ru.piaois.rooms.booking.BookingService bookings) throws IOException {
+        String content;
+        try (var input = resource.getInputStream()) { content = new String(input.readAllBytes(), StandardCharsets.UTF_8); }
+        if (content.replace("\uFEFF", "").startsWith("measuredAt,roomId,occupiedSeats")) {
+            return new SeatCountSource(new StringReader(content), bookings::roomCapacity);
+        }
+        return new CsvMeasurementSource(new StringReader(content));
+    }
+
+    public AcquisitionService(MeasurementSource source, String sourceName) {
         this(source, sourceName, System::nanoTime, java.time.Clock.systemUTC());
     }
-    public AcquisitionService(CsvMeasurementSource source, String sourceName, java.util.function.LongSupplier nanoTime, java.time.Clock clock) {
+    public AcquisitionService(MeasurementSource source, String sourceName, java.util.function.LongSupplier nanoTime, java.time.Clock clock) {
         this(source,sourceName,nanoTime,clock,null);
     }
-    public AcquisitionService(CsvMeasurementSource source, String sourceName, java.util.function.LongSupplier nanoTime, java.time.Clock clock, ru.piaois.rooms.booking.BookingService bookings) {
+    public AcquisitionService(MeasurementSource source, String sourceName, java.util.function.LongSupplier nanoTime, java.time.Clock clock, ru.piaois.rooms.booking.BookingService bookings) {
         this.bookings=bookings;
-        if(bookings!=null && !bookings.hasRoom(source.read(0).roomId()))throw new IllegalArgumentException("Неизвестная аудитория в CSV");
+        if(bookings!=null && !bookings.hasRoom(source.metadata(0).roomId()))throw new IllegalArgumentException("Неизвестная аудитория в CSV");
         this.nanoTime=nanoTime; this.clock=clock;
         this.source = java.util.Objects.requireNonNull(source);
         this.sourceName = sourceName;
@@ -77,8 +84,8 @@ public class AcquisitionService {
     public synchronized Snapshot snapshot() {
         List<Measurement> measurements = buffer.snapshot();
         return new Snapshot(running, generated == source.size(), settings, generated, measurements.size(),
-                generated - measurements.size(), source.size(), sourceName, source.read(0).roomId(),
-                source.read(0).measuredAt(), error, measurements);
+                generated - measurements.size(), source.size(), sourceName, source.metadata(0).roomId(),
+                source.metadata(0).measuredAt(), error, measurements);
     }
 
     public synchronized Snapshot configure(AcquisitionSettings replacement) {
@@ -143,7 +150,7 @@ public class AcquisitionService {
             average=new MovingAverage(settings.averagingWindow()); freshCount=0;
         }
         SourceMeasurement input = source.read(generated);
-        double elapsedSeconds = Duration.between(source.read(0).measuredAt(), input.measuredAt()).toMillis() / 1000.0;
+        double elapsedSeconds = Duration.between(source.metadata(0).measuredAt(), input.measuredAt()).toMillis() / 1000.0;
         double rawValue = quantizer.apply(input.occupancyPercent());
         double filteredValue = average.accept(rawValue);
         buffer.add(new Measurement(generated + 1L, input.roomId(), input.measuredAt(), elapsedSeconds,
