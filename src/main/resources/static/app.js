@@ -113,6 +113,23 @@ function renderMeasurements(){if(!source||!selected)return;const same=source.roo
   $('measurements').replaceChildren();for(const m of same?source.measurements:[]){const tr=document.createElement('tr');for(const v of [m.sequence,time(m.measuredAt),number(m.sourceValue),number(m.rawValue),number(m.filteredValue)])tr.append(text('td',v));$('measurements').append(tr);}
   if(!same||!source.measurements.length){const tr=document.createElement('tr'),td=text('td',same?'Измерений пока нет. Откройте «Источник измерений» и нажмите «Старт».':'Нет измерений.');td.colSpan=5;tr.append(td);$('measurements').append(tr);}
   scroll.scrollTop=scrollTop;scroll.scrollLeft=scrollLeft;
+  renderChart(same?source.measurements:[]);
+}
+function renderChart(rows){
+  const figure=$('measurement-chart'), svg=$('chart-svg');figure.hidden=!rows.length;svg.replaceChildren();if(!rows.length)return;
+  const ns='http://www.w3.org/2000/svg', left=48, right=676, top=18, bottom=207;
+  const add=(tag,attrs,label)=>{const el=document.createElementNS(ns,tag);for(const [key,value] of Object.entries(attrs))el.setAttribute(key,value);if(label!==undefined)el.textContent=label;svg.append(el);return el;};
+  for(const value of [0,50,100]){const y=bottom-(value/100)*(bottom-top);add('line',{x1:left,y1:y,x2:right,y2:y,stroke:'#d9e1eb'});add('text',{x:40,y:y+4,'text-anchor':'end',fill:'#536479','font-size':'12'},String(value));}
+  const first=Date.parse(rows[0].measuredAt),last=Date.parse(rows.at(-1).measuredAt);
+  const x=m=>first===last?(left+right)/2:left+(Date.parse(m.measuredAt)-first)/(last-first)*(right-left);
+  const points=field=>rows.map(m=>`${x(m).toFixed(1)},${(bottom-(Number(m[field])/100)*(bottom-top)).toFixed(1)}`).join(' ');
+  for(const [field,color] of [['sourceValue','#235ab1'],['filteredValue','#24814c']]){
+    add('polyline',{points:points(field),fill:'none',stroke:color,'stroke-width':'2.5','stroke-linejoin':'round','stroke-linecap':'round'});
+    if(rows.length===1)add('circle',{cx:x(rows[0]),cy:bottom-(Number(rows[0][field])/100)*(bottom-top),r:4,fill:color});
+  }
+  const clock=value=>new Date(value).toLocaleTimeString('ru-RU',{timeZone:'Europe/Moscow',hour12:false});
+  add('text',{x:left,y:233,fill:'#536479','font-size':'12'},clock(rows[0].measuredAt));
+  add('text',{x:right,y:233,'text-anchor':'end',fill:'#536479','font-size':'12'},clock(rows.at(-1).measuredAt));
 }
 async function reloadSearch(){if(criteria){result=await request(searchPath(criteria));renderSearch();}}
 async function sourceAction(name){renderSource(await request('acquisition/'+name,'POST'));if(name==='reset')await reloadSearch();}
