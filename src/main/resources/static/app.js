@@ -19,7 +19,7 @@ function controls() {
   document.querySelectorAll('button, input, select').forEach(button => {button.disabled=busy;});
   $('start').disabled=busy||!source||source.running||source.completed;
   $('stop').disabled=busy||!source||!source.running;
-  $('reset').disabled=busy||!source||source.running;
+  $('reset').disabled=busy||!source||source.running||user?.role!=='MEMBER';
   $('book').disabled=busy||user?.role!=='MEMBER'||!selected;
 }
 async function act(action) {
@@ -132,12 +132,12 @@ function renderChart(rows){
   add('text',{x:right,y:233,'text-anchor':'end',fill:'#536479','font-size':'12'},clock(rows.at(-1).measuredAt));
 }
 async function reloadSearch(){if(criteria){result=await request(searchPath(criteria));renderSearch();}}
-async function sourceAction(name){renderSource(await request('acquisition/'+name,'POST'));if(name==='reset')await reloadSearch();}
+async function sourceAction(name){renderSource(await request('acquisition/'+name+(name==='reset'?'?confirmed=true':''),'POST'));if(name==='reset')await reloadSearch();}
 $('start').onclick=()=>act(()=>sourceAction('start'));
 $('stop').onclick=()=>act(()=>sourceAction('stop'));
 $('reset').onclick=()=>{$('reset-confirm').hidden=false;};
 $('keep-demo').onclick=()=>{$('reset-confirm').hidden=true;};
-$('confirm-reset').onclick=()=>act(async()=>{await sourceAction('reset');$('reset-confirm').hidden=true;selected=null;forcedWarning=false;renderSearch();if(user)await loadBookings();message('Исходные измерения и брони восстановлены.',true);});
+$('confirm-reset').onclick=()=>act(async()=>{await sourceAction('reset');$('reset-confirm').hidden=true;selected=null;forcedWarning=false;renderSearch();if(user)await loadBookings();message('История измерений удалена. Время возвращено к началу сценария.',true);});
 async function poll(){if(busy||polling)return;polling=true;const version=revision;
   try{const data=await request('acquisition');if(version!==revision||busy)return;if(disconnected){message();disconnected=false;}renderSource(data);}
   catch(error){if(version===revision&&!busy){disconnected=true;source=null;controls();$('status').textContent='Нет связи с сервером';$('clock').textContent='Модельное время недоступно';if(result){result=null;selected=null;cardsKey='';$('rooms').replaceChildren();$('room-details').hidden=true;$('search-summary').textContent='Не удалось обновить результаты. Повторите поиск.';}message(error.message);}}

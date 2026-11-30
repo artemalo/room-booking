@@ -17,6 +17,7 @@ import java.net.http.HttpResponse;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+@org.springframework.test.context.ActiveProfiles("test")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "measurements.source=file:src/test/resources/occupancy-arithmetic.csv")
 class AcquisitionApiTest {
     @LocalServerPort int port;
@@ -70,17 +71,24 @@ class AcquisitionApiTest {
     @Test
     void preventsChangingSeriesWhileRunning() throws Exception {
         assertEquals(200, send("POST", "/api/acquisition/start", null).statusCode());
-        assertEquals(409, send("POST", "/api/acquisition/reset", null).statusCode());
+        assertEquals(401, sendAs("POST", "/api/acquisition/reset?confirmed=true", null, null).statusCode());
+        assertEquals(403, sendAs("POST", "/api/acquisition/reset?confirmed=true", null, "reader:reader").statusCode());
+        assertEquals(400, send("POST", "/api/acquisition/reset", null).statusCode());
+        assertEquals(409, send("POST", "/api/acquisition/reset?confirmed=true", null).statusCode());
         assertEquals(409, send("POST", "/api/acquisition/samples", null).statusCode());
         assertEquals(200, send("POST", "/api/acquisition/stop", null).statusCode());
-        assertEquals(200, send("POST", "/api/acquisition/reset", null).statusCode());
+        assertEquals(200, send("POST", "/api/acquisition/reset?confirmed=true", null).statusCode());
         assertEquals(0, json(send("GET", "/api/acquisition", null)).get("generated").asInt());
     }
 
     private JsonNode json(HttpResponse<String> response) { return mapper.readTree(response.body()); }
 
     private HttpResponse<String> send(String method, String path, String body) throws Exception {
+        return sendAs(method,path,body,"member:member");
+    }
+    private HttpResponse<String> sendAs(String method, String path, String body, String credentials) throws Exception {
         var builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path));
+        if(credentials!=null) builder.header("Authorization","Basic "+java.util.Base64.getEncoder().encodeToString(credentials.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
         builder.header("Content-Type", "application/json");
         builder.method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body));
         return client.send(builder.build(), HttpResponse.BodyHandlers.ofString());

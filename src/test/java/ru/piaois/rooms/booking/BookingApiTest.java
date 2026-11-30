@@ -7,6 +7,7 @@ import java.net.http.*;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import static org.junit.jupiter.api.Assertions.*;
+@org.springframework.test.context.ActiveProfiles("test")
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT)
 class BookingApiTest {
     @LocalServerPort int port;

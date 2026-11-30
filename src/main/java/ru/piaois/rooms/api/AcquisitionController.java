@@ -12,11 +12,12 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 
 @RestController
 @RequestMapping("/api/acquisition")
-@Tag(name = "Измерения", description = "Чтение учебного CSV и состояние источника. Эти методы не требуют входа.")
+@Tag(name = "Измерения", description = "Чтение учебного CSV и состояние источника. Для сброса нужен вход участника.")
 public class AcquisitionController {
     private final AcquisitionService service;
+    private final ru.piaois.rooms.booking.DemoUsers users;
 
-    public AcquisitionController(AcquisitionService service) { this.service = service; }
+    public AcquisitionController(AcquisitionService service, ru.piaois.rooms.booking.DemoUsers users) { this.service = service; this.users = users; }
 
     @ApiResponse(responseCode = "200", description = "Успешный ответ")
     @Operation(summary = "Получить состояние источника", description = "Возвращает параметры, состояние чтения и последние результаты в буфере.")
@@ -24,7 +25,7 @@ public class AcquisitionController {
     public AcquisitionService.Snapshot snapshot() { return service.snapshot(); }
 
     @ApiResponse(responseCode = "200", description = "Успешный ответ")
-    @Operation(summary = "Изменить настройки", description = "Доступно только при остановленном источнике. Настройки и сброс очищают результаты и восстанавливают исходные брони.")
+    @Operation(summary = "Изменить настройки", description = "Доступно при остановленном источнике до начала серии.")
     @io.swagger.v3.oas.annotations.parameters.RequestBody(required=true, content=@Content(examples=@ExampleObject(value="{\"samplePeriodMs\":1000,\"quantumPercent\":1,\"bufferCapacity\":10,\"averagingWindow\":3}")))
     @ApiResponse(responseCode = "400", ref = "#/components/responses/BadRequest")
     @ApiResponse(responseCode = "409", ref = "#/components/responses/Conflict")
@@ -45,10 +46,15 @@ public class AcquisitionController {
     public AcquisitionService.Snapshot stop() { return service.stop(); }
 
     @ApiResponse(responseCode = "200", description = "Успешный ответ")
-    @Operation(summary = "Сбросить источник", description = "При остановленном источнике очищает результаты, возвращает модельное время к началу файла и восстанавливает исходные брони.")
+    @Operation(summary = "Сбросить источник", description = "Только MEMBER. При остановленном источнике и явном подтверждении удаляет историю измерений и возвращает модельное время к началу файла.", security = @io.swagger.v3.oas.annotations.security.SecurityRequirement(name="basicAuth"))
     @ApiResponse(responseCode = "409", ref = "#/components/responses/Conflict")
     @PostMapping("/reset")
-    public AcquisitionService.Snapshot reset() { return service.reset(); }
+    public AcquisitionService.Snapshot reset(@RequestHeader(value="Authorization",required=false) String auth, @RequestParam(defaultValue = "false") boolean confirmed) {
+        if (users.authenticate(auth).role()!=ru.piaois.rooms.booking.DemoUsers.Role.MEMBER)
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN,"Требуется роль MEMBER");
+        if (!confirmed) throw new IllegalArgumentException("Подтвердите сброс измерений");
+        return service.reset();
+    }
 
     @ApiResponse(responseCode = "200", description = "Успешный ответ")
     @Operation(summary = "Прочитать записи вручную", description = "При остановленном источнике обрабатывает указанное число записей. Ручное чтение не делает подсказку актуальной.")

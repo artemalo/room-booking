@@ -5,6 +5,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.core.io.Resource;
 import org.springframework.stereotype.Service;
 
@@ -36,6 +37,7 @@ public class AcquisitionService {
     private int generated;
     private String error;
     private ru.piaois.rooms.booking.BookingService bookings;
+    private MeasurementRepository repository;
     private final java.util.function.LongSupplier nanoTime;
     private final java.time.Clock clock;
     private long lastReceivedNanos;
@@ -53,15 +55,33 @@ public class AcquisitionService {
     }
 
     @Autowired
-    public AcquisitionService(@Value("${measurements.source}") Resource resource, ru.piaois.rooms.booking.BookingService bookings) throws IOException {
+    public AcquisitionService(@Value("${measurements.source}") Resource resource, ru.piaois.rooms.booking.BookingService bookings,
+                              ObjectProvider<ru.piaois.rooms.storage.Database> databases,
+                              @Value("${MEASUREMENT_KEY:}") String key) throws IOException {
         this(loadSource(resource, bookings), resource.getFilename(), System::nanoTime, java.time.Clock.systemUTC(), bookings);
+        var database = databases.getIfAvailable();
+        if (database != null) {
+            repository = new MeasurementRepository(database, key);
+            AcquisitionSettings savedSettings = repository.lastSettings(source.metadata(0).roomId());
+            if (savedSettings != null) { settings = savedSettings; resetState(); }
+            List<Measurement> history = repository.recent(source.metadata(0).roomId(), settings.bufferCapacity());
+            for (Measurement item : history) buffer.add(item);
+            if (!history.isEmpty()) {
+                long sequence = history.getLast().sequence();
+                if (sequence < 1 || sequence > source.size()
+                        || !history.getLast().measuredAt().equals(source.metadata((int) sequence - 1).measuredAt()))
+                    throw new IllegalStateException("Сохраненная история не соответствует текущему сценарию");
+                generated = Math.toIntExact(sequence);
+            }
+        }
     }
 
     private static MeasurementSource loadSource(Resource resource, ru.piaois.rooms.booking.BookingService bookings) throws IOException {
         String content;
         try (var input = resource.getInputStream()) { content = new String(input.readAllBytes(), StandardCharsets.UTF_8); }
         if (content.replace("\uFEFF", "").startsWith("measuredAt,roomId,occupiedSeats")) {
-            return new SeatCountSource(new StringReader(content), bookings::roomCapacity);
+            var capacities=new java.util.HashMap<Long,Integer>();
+            return new SeatCountSource(new StringReader(content), roomId -> capacities.computeIfAbsent(roomId,bookings::roomCapacity));
         }
         return new CsvMeasurementSource(new StringReader(content));
     }
@@ -90,9 +110,10 @@ public class AcquisitionService {
 
     public synchronized Snapshot configure(AcquisitionSettings replacement) {
         requireStopped();
+        if (repository != null && generated > 0) throw new IllegalStateException("Сначала сбросьте серию измерений");
         settings = java.util.Objects.requireNonNull(replacement);
         resetState();
-        if (bookings!=null) bookings.resetDemo();
+        if (repository == null && bookings!=null) bookings.resetDemo();
         return snapshot();
     }
 
@@ -119,8 +140,9 @@ public class AcquisitionService {
 
     public synchronized Snapshot reset() {
         requireStopped();
+        if (repository != null) repository.clear(source.metadata(0).roomId());
         resetState();
-        if (bookings!=null) bookings.resetDemo();
+        if (repository == null && bookings!=null) bookings.resetDemo();
         return snapshot();
     }
 
@@ -146,15 +168,18 @@ public class AcquisitionService {
 
     private void sample() {
         long now=nanoTime.getAsLong();
-        if (receivedAt!=null && now-lastReceivedNanos > TimeUnit.SECONDS.toNanos(5)) {
-            average=new MovingAverage(settings.averagingWindow()); freshCount=0;
-        }
+        boolean stale = receivedAt!=null && now-lastReceivedNanos > TimeUnit.SECONDS.toNanos(5);
+        MovingAverage nextAverage = stale ? new MovingAverage(settings.averagingWindow()) : average.copy();
         SourceMeasurement input = source.read(generated);
         double elapsedSeconds = Duration.between(source.metadata(0).measuredAt(), input.measuredAt()).toMillis() / 1000.0;
         double rawValue = quantizer.apply(input.occupancyPercent());
-        double filteredValue = average.accept(rawValue);
-        buffer.add(new Measurement(generated + 1L, input.roomId(), input.measuredAt(), elapsedSeconds,
-                input.occupancyPercent(), rawValue, filteredValue));
+        double filteredValue = nextAverage.accept(rawValue);
+        Measurement measurement = new Measurement(generated + 1L, input.roomId(), input.measuredAt(), elapsedSeconds,
+                input.occupancyPercent(), rawValue, filteredValue);
+        if (repository != null) repository.add(measurement,settings);
+        average = nextAverage;
+        if (stale) freshCount=0;
+        buffer.add(measurement);
         generated++;
         freshCount++; lastReceivedNanos=now; receivedAt=clock.instant();
     }

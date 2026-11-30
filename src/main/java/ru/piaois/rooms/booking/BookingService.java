@@ -28,7 +28,13 @@ public class BookingService {
         new Document(2,"Отмена брони","Памятка участника", "Участник может отменить только собственную активную бронь.",Role.MEMBER));
     private final Map<Long,Booking> bookings = new LinkedHashMap<>();
     private long nextId = 3;
+    private JdbcBookingStore store;
     public BookingService() { resetDemo(); }
+    @org.springframework.beans.factory.annotation.Autowired
+    public BookingService(java.util.Optional<ru.piaois.rooms.storage.Database> database, DemoUsers users) {
+        this();
+        this.store=database.map(JdbcBookingStore::new).orElse(null);
+    }
     public synchronized void resetDemo() {
         bookings.clear(); nextId = 3;
         bookings.put(1L,new Booking(1,2,1,Instant.parse("2026-10-15T10:00:00Z"),Instant.parse("2026-10-15T11:00:00Z"),10,"Учебное занятие",Status.ACTIVE));
@@ -37,6 +43,7 @@ public class BookingService {
     public List<SearchResult> searchDocuments(User user, String query) {
         requireUser(user);
         if (query == null || query.isBlank() || query.length()>200) throw new IllegalArgumentException("Введите запрос длиной от 1 до 200 символов");
+        if(store!=null) return store.documents(user,query);
         String q=query.strip().toLowerCase(Locale.ROOT);
         return documents.stream().filter(d -> d.visibility()==Role.READER || user.role()==Role.MEMBER)
             .filter(d -> (d.title()+" "+d.text()).toLowerCase(Locale.ROOT).contains(q))
@@ -44,6 +51,7 @@ public class BookingService {
     }
     public synchronized List<Room> findAvailableRooms(User user, Instant start, Instant end, int participants) {
         requireUser(user); validate(start,end,participants);
+        if(store!=null) return store.available(start,end,participants);
         return rooms.stream().filter(r -> r.active() && r.capacity()>=participants && !conflicts(r.id(),start,end)).toList();
     }
     public synchronized Booking bookRoom(User user, BookingRequest request) {
@@ -51,6 +59,7 @@ public class BookingService {
         if (request==null) throw new IllegalArgumentException("Нужны параметры брони");
         validate(request.start(),request.end(),request.participants());
         if (request.purpose()==null || request.purpose().isBlank() || request.purpose().length()>200) throw new IllegalArgumentException("Укажите цель длиной от 1 до 200 символов");
+        if(store!=null) return store.create(user,request);
         Room room=rooms.stream().filter(r -> r.id()==request.roomId()).findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,"Аудитория не найдена"));
         if (!room.active() || request.participants()>room.capacity()) throw new IllegalArgumentException("Аудитория недоступна или недостаточно мест");
         if (conflicts(room.id(),request.start(),request.end())) throw new IllegalStateException("Интервал уже занят");
@@ -59,6 +68,7 @@ public class BookingService {
     }
     public synchronized Booking cancelBooking(User user, long id) {
         requireMember(user);
+        if(store!=null) return store.cancel(user,id);
         Booking old=bookings.get(id);
         if (old==null) throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Бронь не найдена");
         if (old.ownerId()!=user.id()) throw new ResponseStatusException(HttpStatus.FORBIDDEN,"Можно отменить только собственную бронь");
@@ -67,16 +77,17 @@ public class BookingService {
         bookings.put(id,cancelled);return cancelled;
     }
     public synchronized List<Booking> ownBookings(User user) {
-        requireUser(user); return bookings.values().stream().filter(b -> b.ownerId()==user.id()).toList();
+        requireUser(user); if(store!=null)return store.own(user.id()); return bookings.values().stream().filter(b -> b.ownerId()==user.id()).toList();
     }
-    public boolean hasRoom(long id) { return rooms.stream().anyMatch(r -> r.id()==id); }
-    public int roomCapacity(long id) { return rooms.stream().filter(r -> r.id()==id).findFirst()
+    public boolean hasRoom(long id) { return (store==null?rooms:store.rooms()).stream().anyMatch(r -> r.id()==id); }
+    public int roomCapacity(long id) { return (store==null?rooms:store.rooms()).stream().filter(r -> r.id()==id).findFirst()
             .orElseThrow(() -> new IllegalArgumentException("Неизвестная аудитория в сценарии")).capacity(); }
     private boolean conflicts(long room,Instant start,Instant end) {
         return bookings.values().stream().anyMatch(b -> b.roomId()==room && b.status()==Status.ACTIVE && start.isBefore(b.end()) && end.isAfter(b.start()));
     }
     private static void validate(Instant start,Instant end,int participants) {
         if (start==null || end==null || !start.isBefore(end) || Duration.between(start,end).compareTo(Duration.ofHours(2))>0) throw new IllegalArgumentException("Начало должно быть раньше окончания, длительность не более двух часов");
+        if(start.getNano()%1000!=0 || end.getNano()%1000!=0) throw new IllegalArgumentException("Точность времени не должна превышать микросекунды");
         if (participants<1) throw new IllegalArgumentException("Число участников должно быть положительным");
     }
     private static void requireUser(User user) {

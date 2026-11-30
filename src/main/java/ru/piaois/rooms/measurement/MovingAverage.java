@@ -20,4 +20,12 @@ public final class MovingAverage {
         // При заполнении окна делим на число уже полученных отсчётов, без добавления нулей.
         return sum / values.size();
     }
+
+    /** Копия позволяет подтвердить новое состояние только после успешной записи. */
+    MovingAverage copy() {
+        MovingAverage copy = new MovingAverage(window);
+        copy.values.addAll(values);
+        copy.sum = sum;
+        return copy;
+    }
 }
